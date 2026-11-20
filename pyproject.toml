@@ -1,0 +1,43 @@
+[project]
+name = "vera-ingest-plansheet"
+version = "0.1.0"
+description = "Construction plan-sheet ingest pipeline for VERA (VLM layout, PDF text, detail crops)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "vera-ingest>=0.3.2",
+  "vera-ingest-pymupdf>=0.3.2",
+]
+authors = [{name = "Kyle Willis"}]
+license = {text = "Apache-2.0"}
+keywords = ["pdf", "construction", "drawings", "plans", "vlm", "vera"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Topic :: Text Processing :: Indexing",
+]
+
+[project.optional-dependencies]
+vlm = ["httpx>=0.27"]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[project.urls]
+Homepage = "https://github.com/dkylewillis/vera"
+
+[project.entry-points."vera.ingest_pipelines"]
+plansheet = "vera_ingest_plansheet:create_pipeline"
+
+[project.entry-points."vera.ingest_pipeline_descriptors"]
+plansheet = "vera_ingest_plansheet:create_descriptor"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/vera_ingest_plansheet"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+addopts = "-q"
