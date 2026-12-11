@@ -5,14 +5,28 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from vera_ingest.descriptors import (
+    ExtractionTemplate,
     PipelineCapabilities,
     PipelineDescriptor,
     fields_from_dataclass,
 )
 from vera_ingest.pipeline_options import PipelineOptions
 
+from .manifest import CONSTRUCTION_ID, construction_manifest
+
 PROVIDER = "plansheet"
 CREDENTIAL_ENV = "OPENROUTER_API_KEY"
+DEFAULT_VLM_MODEL = "google/gemini-3-flash-preview"
+DEFAULT_VLM_FALLBACK_MODEL = "qwen/qwen2.5-vl-72b-instruct"
+# Short list for the desktop picker. Custom still accepts any model id.
+_VISION_MODELS = (
+    ("qwen/qwen3-vl-8b-instruct", "Qwen3-VL 8B"),
+    ("qwen/qwen3-vl-235b-a22b-instruct", "Qwen3-VL 235B"),
+    (DEFAULT_VLM_FALLBACK_MODEL, "Qwen2.5-VL 72B"),
+    (DEFAULT_VLM_MODEL, "Gemini 3 Flash"),
+    ("google/gemini-3.6-flash", "Gemini 3.6 Flash"),
+    ("google/gemini-3.8-flash", "Gemini 3.8 Flash"),
+)
 
 
 @dataclass(frozen=True)
@@ -34,14 +48,30 @@ class PlansheetOptions(PipelineOptions):
         },
     )
     vlm_model: str = field(
-        default="qwen/qwen3-vl-8b-instruct",
+        default=DEFAULT_VLM_MODEL,
         metadata={
-            "label": "Vision model",
+            "label": "Default vision model",
+            "type": "enum",
             "description": (
-                "OpenRouter model id, or an Ollama model name when the backend is Ollama. "
-                "If OpenRouter rate-limits this model, the request also tries "
-                "qwen/qwen2.5-vl-72b-instruct."
+                "Model that reads each sheet. OpenRouter model id, or an Ollama name "
+                "when the backend is Ollama. Choose Custom to type another id."
             ),
+            "choices": _VISION_MODELS,
+            "allow_custom": True,
+        },
+    )
+    vlm_fallback_model: str = field(
+        default=DEFAULT_VLM_FALLBACK_MODEL,
+        metadata={
+            "label": "Backup vision model",
+            "type": "enum",
+            "description": (
+                "OpenRouter tries this model when the default model is unavailable. "
+                "None sends no backup. Ollama ignores this."
+            ),
+            "choices": (("", "None"), *_VISION_MODELS),
+            "allow_custom": True,
+            "allow_empty": True,
         },
     )
     vlm_base_url: str = field(
@@ -131,8 +161,22 @@ def describe_pipeline(variant: str = "default") -> PipelineDescriptor:
             source_formats=("pdf",),
             requires_api_key=True,
             credential_env=CREDENTIAL_ENV,
+            extraction_supported=True,
+            extraction_regions_supported=True,
+            extraction_preview_supported=True,
         ),
         fields=fields_from_dataclass(PlansheetOptions),
+        extraction_templates=(
+            ExtractionTemplate(
+                id=CONSTRUCTION_ID,
+                label="Construction plan set",
+                description=(
+                    "Project type, city, lot acreage, building area, sheet/detail "
+                    "metadata, and drawing regions."
+                ),
+                manifest=construction_manifest(),
+            ),
+        ),
         notes=(
             f"Set {CREDENTIAL_ENV} in the environment. The desktop app fills it from "
             "the personal OpenRouter key under Settings → AI providers.",

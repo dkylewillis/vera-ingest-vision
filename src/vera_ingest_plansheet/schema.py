@@ -6,7 +6,7 @@ from typing import Any
 
 from .vocab import DETAIL_TYPES, FEATURE_TYPES, REGION_TYPES, SHEET_TYPES, coerce_enum
 
-LAYOUT_PROMPT_VERSION = "layout.v2"
+LAYOUT_PROMPT_VERSION = "layout.v3"
 DESCRIBE_PROMPT_VERSION = "describe.v3"
 
 
@@ -27,10 +27,16 @@ def _bbox(value: Any) -> tuple[float, float, float, float]:
     return x0, y0, x1, y1
 
 
-def validate_layout(payload: Any) -> dict[str, Any]:
+def validate_layout(
+    payload: Any,
+    *,
+    region_names: tuple[str, ...] | None = None,
+    attribute_defs: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Return a normalized layout object or raise :class:`SchemaError`."""
     if not isinstance(payload, dict):
         raise SchemaError("layout response must be an object")
+    allowed_regions = region_names or REGION_TYPES
     raw_regions = payload.get("regions")
     if not isinstance(raw_regions, list) or not raw_regions:
         raise SchemaError("layout response needs a non-empty regions array")
@@ -38,7 +44,7 @@ def validate_layout(payload: Any) -> dict[str, Any]:
     for raw in raw_regions:
         if not isinstance(raw, dict):
             raise SchemaError("each region must be an object")
-        region_type, label = coerce_enum(str(raw.get("region_type") or ""), REGION_TYPES)
+        region_type, label = coerce_enum(str(raw.get("region_type") or ""), allowed_regions)
         if region_type == "other" and not label:
             label = str(raw.get("label") or "").strip()
         detail_type, detail_label = _optional_enum(raw, "detail_type", DETAIL_TYPES)
@@ -60,11 +66,34 @@ def validate_layout(payload: Any) -> dict[str, Any]:
     sheet_type, sheet_type_label = coerce_enum(str(payload.get("sheet_type") or ""), SHEET_TYPES)
     return {
         "regions": regions,
+        "attributes": _layout_attributes(payload, attribute_defs or []),
         "sheet_number": str(payload.get("sheet_number") or "").strip(),
         "sheet_title": str(payload.get("sheet_title") or "").strip(),
         "sheet_type": sheet_type,
         "sheet_type_label": sheet_type_label,
     }
+
+
+def _layout_attributes(payload: dict[str, Any], definitions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    raw = payload.get("attributes") or []
+    if not isinstance(raw, list):
+        raise SchemaError("attributes must be an array")
+    known = {str(item.get("name")): item for item in definitions}
+    kept: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if name not in known:
+            continue
+        kept.append(
+            {
+                "name": name,
+                "value": item.get("value"),
+                "quote": str(item.get("quote") or "").strip(),
+            }
+        )
+    return kept
 
 
 def _optional_enum(raw: dict[str, Any], name: str, allowed: tuple[str, ...]) -> tuple[str, str]:

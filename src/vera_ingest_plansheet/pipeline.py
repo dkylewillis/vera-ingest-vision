@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from vera_ingest.cancellation import raise_if_cancelled
+from vera_ingest.extraction import ExtractionManifestError, pop_extraction_manifest
 from vera_ingest.types import (
     IngestAttachment,
     IngestBlock,
@@ -20,11 +21,19 @@ from vera_ingest.types import (
     ensure_ingest_request,
 )
 
+from .attributes import resolve_document_attributes, sheet_values_by_page, stamp_levels
 from .cache import ResponseCache
 from .callouts import Callout, find_callouts
 from .describe_vlm import DESCRIBE_PROMPT_VERSION, describe_prompt
 from .extract import TextSpan, extract_spans, render_crop, render_sheet
 from .layout_vlm import LAYOUT_PROMPT_VERSION, layout_prompt, regions_from_sheet
+from .manifest import (
+    is_inputs_instance,
+    is_inputs_schema,
+    load_inputs,
+    metadata_map_document,
+    runtime_manifest,
+)
 from .options import PlansheetOptions
 from .schema import validate_describe, validate_layout
 from .sheets import cover_index, sheet_number_for_page
@@ -149,15 +158,30 @@ def _recall(cache: ResponseCache | None, key: str) -> dict[str, Any] | None:
 def plansheet_pipeline(source_path: str, options: IngestRequest) -> IngestResult:
     """Layout each sheet with a VLM, fill boxes from PDF text, and describe crops."""
     request = ensure_ingest_request(options)
-    config = PlansheetOptions.from_mapping(request.pipeline_options)
+    raw_options = dict(request.pipeline_options)
+    incoming = load_inputs(raw_options.get("extraction_manifest"))
+    if is_inputs_schema(incoming) or is_inputs_instance(incoming):
+        if is_inputs_instance(incoming):
+            raw_options.update(incoming["settings"])
+        raw_options["extraction_manifest"] = runtime_manifest(incoming)
+    supplied = pop_extraction_manifest(raw_options, require_regions=True)
+    if supplied is None:
+        raise ExtractionManifestError(
+            "plansheet has no built-in fields. Pass extraction_manifest from a saved config."
+        )
+    parsed_manifest = supplied
+    manifest = parsed_manifest.as_dict()
+    manifest_hash = parsed_manifest.content_hash()
+    config = PlansheetOptions.from_mapping(raw_options)
     require_credential(config)
     source = Path(source_path)
     source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
     client = VlmClient(config)
     cache = _cache(config)
-    set_facets = _path_facets(str(source))
+    path_facets = _path_facets(str(source))
     mismatches: list[dict[str, Any]] = []
     notes: list[str] = []
+    attribute_pages: list[dict[str, Any]] = []
     pages: list[ParsedPage] = []
     regions: list[RegionRecord] = []
     callouts: list[Callout] = []
@@ -179,13 +203,15 @@ def plansheet_pipeline(source_path: str, options: IngestRequest) -> IngestResult
             )
             spans = extract_spans(page, config)
             geometries.append(_PageGeometry(index, width, height, spans))
-            page_regions, sheet_hint = _layout_page(
+            page_regions, sheet_hint, page_attributes = _layout_page(
                 client,
                 cache,
                 config,
                 source_hash,
                 index,
                 page,
+                manifest,
+                manifest_hash,
             )
             filled = _fill_page(
                 page,
@@ -200,8 +226,17 @@ def plansheet_pipeline(source_path: str, options: IngestRequest) -> IngestResult
                 cache,
                 source_hash,
                 mismatches,
+                manifest_hash,
             )
             regions.extend(filled)
+            attribute_pages.append(
+                {
+                    "page_number": index,
+                    "sheet_type": sheet_hint.get("sheet_type") or "",
+                    "pdf_text": join_spans(spans),
+                    "attributes": page_attributes,
+                }
+            )
             callouts.extend(find_callouts(index, spans))
             pages.append(
                 ParsedPage(
@@ -217,13 +252,18 @@ def plansheet_pipeline(source_path: str, options: IngestRequest) -> IngestResult
     if not regions:
         raise VlmError(f"plansheet found no regions in {source.name}")
 
+    resolved = resolve_document_attributes(manifest, attribute_pages)
+    set_facets = {**resolved["values"], **path_facets}
     return _package(
         regions,
         pages,
         callouts,
         set_facets,
+        sheet_values_by_page(manifest, attribute_pages),
+        manifest,
         mismatches,
         notes,
+        resolved["discrepancies"],
         config,
         source_hash,
         client.served_models,
@@ -238,8 +278,10 @@ def _layout_page(
     source_hash: str,
     page_number: int,
     page: Any,
-) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    prompt = layout_prompt()
+    manifest: dict[str, Any],
+    manifest_hash: str,
+) -> tuple[list[dict[str, Any]], dict[str, str], list[dict[str, Any]]]:
+    prompt = layout_prompt(manifest)
     sheet = render_sheet(page, config)
     if sheet is None:
         raise VlmError(f"plansheet: page {page_number} produced no sheet image")
@@ -252,13 +294,14 @@ def _layout_page(
             prompt_version=LAYOUT_PROMPT_VERSION,
             model=config.vlm_model,
             image_bytes=sheet.png,
+            manifest_hash=manifest_hash,
         )
     payload = _recall(cache, key) if key else None
     if payload is None:
         payload = client.complete_json([sheet.png], prompt, validate=validate_layout)
         if key:
             _remember(cache, key, payload)
-    mapped = regions_from_sheet(payload, sheet.clip)
+    mapped = regions_from_sheet(payload, sheet.clip, manifest)
     regions = _dedupe(mapped["regions"])
     if not regions:
         raise VlmError(f"plansheet: page {page_number} produced no layout regions")
@@ -267,7 +310,7 @@ def _layout_page(
         value = str(mapped.get(field_name) or "")
         if value and value != "other":
             hint[field_name] = value
-    return regions, hint
+    return regions, hint, list(mapped.get("attributes") or [])
 
 
 def _fill_page(
@@ -283,6 +326,7 @@ def _fill_page(
     cache: ResponseCache | None,
     source_hash: str,
     mismatches: list[dict[str, Any]],
+    manifest_hash: str = "",
 ) -> list[RegionRecord]:
     filled: list[RegionRecord] = []
     page_text = join_spans(sorted(spans, key=lambda span: (round(span.bbox[1], 1), span.bbox[0])))
@@ -322,7 +366,9 @@ def _fill_page(
         if record.region_type in DRAWING_REGION_TYPES:
             record.image_bytes = render_crop(page, bbox, config.crop_dpi)
             if record.image_bytes and not record.description.strip():
-                _describe(record, client, cache, config, source_hash, sheet_hint, notes)
+                _describe(
+                    record, client, cache, config, source_hash, sheet_hint, notes, manifest_hash
+                )
         _apply_detail_type(record)
         filled.append(record)
     _apply_sheet_hint(filled, sheet_hint)
@@ -337,6 +383,7 @@ def _describe(
     source_hash: str,
     sheet_hint: dict[str, str],
     notes: list[str],
+    manifest_hash: str = "",
 ) -> None:
     assert record.image_bytes is not None
     prompt = describe_prompt(
@@ -355,6 +402,7 @@ def _describe(
             prompt_version=DESCRIBE_PROMPT_VERSION,
             model=config.vlm_model,
             image_bytes=record.image_bytes,
+            manifest_hash=manifest_hash,
         )
     payload = _recall(cache, key) if key else None
     if payload is None:
@@ -453,8 +501,24 @@ def _readable(record: RegionRecord, sheet_number: str, sheet_title: str = "") ->
     return text or f"{record.region_type.replace('_', ' ')} page {record.page_number}"
 
 
-def _embedding_text(text: str, record: RegionRecord) -> str | None:
+def _region_phrase(manifest: dict[str, Any], region_type: str) -> str:
+    for item in manifest.get("regions") or []:
+        if item.get("name") == region_type:
+            return " ".join(str(item.get("hint") or "").split())
+    return ""
+
+
+def _embedding_text(
+    text: str,
+    record: RegionRecord,
+    manifest: dict[str, Any],
+    set_facets: dict[str, Any],
+    sheet_facets: dict[str, Any] | None = None,
+) -> str | None:
     extras = [record.description, record.tags.get("purpose", "")]
+    phrase = _region_phrase(manifest, record.region_type)
+    if phrase:
+        extras.append(phrase)
     detail_type = record.tags.get("detail_type", "")
     if detail_type and detail_type != "other":
         extras.append(f"Type: {detail_type}")
@@ -462,6 +526,15 @@ def _embedding_text(text: str, record: RegionRecord) -> str | None:
     feature_type = record.tags.get("feature_type", "")
     if feature_type and feature_type != "other":
         extras.append(f"Feature: {feature_type}")
+    sheet_facets = sheet_facets or {}
+    for item in manifest.get("attributes") or []:
+        if item.get("scope") not in {"set", "parent", "document", "sheet"} or not item.get("embed"):
+            continue
+        value = sheet_facets.get(str(item.get("name")))
+        if value in (None, ""):
+            value = set_facets.get(str(item.get("name")))
+        if value not in (None, ""):
+            extras.append(f"{item['name']}: {value}")
     joined = "\n".join(part for part in [text, *extras] if part)
     return joined if joined != text else None
 
@@ -484,7 +557,10 @@ def _record_label(record: RegionRecord, sheet: dict[str, str], record_kind: str)
 
 
 def _metadata(
-    record: RegionRecord, sheet: dict[str, str], set_facets: dict[str, str]
+    record: RegionRecord,
+    sheet: dict[str, str],
+    set_facets: dict[str, str],
+    sheet_facets: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     record_kind = {
         "title_block": "sheet",
@@ -496,7 +572,7 @@ def _metadata(
         "cd_region_type": record.region_type,
         "record_type": record_kind,
         "record_label": _record_label(record, sheet, record_kind),
-        **set_facets,
+        **stamp_levels(set_facets, sheet_facets or {}),
     }
     if record.description.strip():
         metadata["cd_description"] = record.description.strip()
@@ -551,9 +627,12 @@ def _package(
     regions: list[RegionRecord],
     pages: list[ParsedPage],
     callouts: list[Callout],
-    set_facets: dict[str, str],
+    set_facets: dict[str, Any],
+    sheet_values: dict[int, dict[str, Any]],
+    manifest: dict[str, Any],
     mismatches: list[dict[str, Any]],
     notes: list[str],
+    document_discrepancies: list[dict[str, Any]],
     config: PlansheetOptions,
     source_hash: str,
     served_models: set[str],
@@ -592,6 +671,7 @@ def _package(
 
     for region in regions:
         sheet = sheet_by_page[region.page_number]
+        page_sheet_values = sheet_values.get(region.page_number, {})
         block_index += 1
         text_block_id = f"block_{block_index:06d}"
         block_type = (
@@ -645,8 +725,10 @@ def _package(
                 heading_path=heading,
                 token_count=len(text.split()),
                 block_ids=block_ids,
-                embedding_text=_embedding_text(text, region),
-                metadata=_metadata(region, sheet, set_facets),
+                embedding_text=_embedding_text(
+                    text, region, manifest, set_facets, page_sheet_values
+                ),
+                metadata=_metadata(region, sheet, set_facets, page_sheet_values),
             )
         )
 
@@ -697,6 +779,8 @@ def _package(
             "vlm_models_served": sorted(served_models),
             "vlm_base_url": config.vlm_base_url,
             "source_file_hash": source_hash,
+            "extraction_id": str(manifest.get("id") or ""),
+            "extraction_version": int(manifest.get("version") or 1),
             "prompt_versions": {
                 "layout": LAYOUT_PROMPT_VERSION,
                 "describe": DESCRIBE_PROMPT_VERSION,
@@ -704,12 +788,24 @@ def _package(
             "region_count": len(regions),
             "callout_count": len(callout_payload),
             "title_mismatches": mismatches,
+            "document_discrepancies": document_discrepancies,
         },
+        archive_metadata={
+            key: value
+            for key, value in {
+                **set_facets,
+                "extraction_id": str(manifest.get("id") or ""),
+                "extraction_version": int(manifest.get("version") or 1),
+            }.items()
+            if value not in ("", None)
+        },
+        metadata_map=metadata_map_document(manifest),
         attachments=attachments,
         warnings=[
             f"Page {item['page_number']}: vision title {item['title']!r} was not in the PDF text"
             for item in mismatches
         ]
+        + [str(item.get("note") or "") for item in document_discrepancies if item.get("note")]
         + list(notes)
         + [
             f"OpenRouter used {model} because {config.vlm_model} was unavailable."

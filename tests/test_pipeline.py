@@ -9,8 +9,9 @@ import pytest
 
 from vera_ingest_plansheet import ensure_registered
 from vera_ingest_plansheet.describe_vlm import describe_prompt
+from vera_ingest_plansheet.manifest import construction_manifest
 from vera_ingest_plansheet.options import PlansheetOptions
-from vera_ingest_plansheet.pipeline import RegionRecord, _record_label
+from vera_ingest_plansheet.pipeline import RegionRecord, _record_label, plansheet_pipeline
 from vera_ingest_plansheet.schema import validate_describe, validate_layout
 from vera_ingest_plansheet.vlm import VlmClient, VlmError, require_credential
 from vera_ingest_plansheet.vocab import detail_type_from_title
@@ -18,6 +19,15 @@ from vera_ingest_plansheet.vocab import detail_type_from_title
 from vera_doc import VeraDocument
 from vera_ingest import convert, reset_ingest_pipeline_registry
 from vera_ingest.convert import read_ingest_warnings
+from vera_ingest.extraction import ExtractionManifestError
+from vera_ingest.types import IngestRequest
+
+_PIPELINE = {"cache": False, "extraction_manifest": construction_manifest()}
+
+
+def test_plansheet_does_not_invent_a_field_list():
+    with pytest.raises(ExtractionManifestError, match="no built-in"):
+        plansheet_pipeline("missing.pdf", IngestRequest())
 
 
 def _sheet(path) -> None:
@@ -86,7 +96,7 @@ def test_convert_fills_pdf_text_and_stores_callouts(tmp_path, monkeypatch):
             str(out),
             model="hashing",
             parser="plansheet",
-            pipeline_options={"cache": False},
+            pipeline_options=_PIPELINE,
         )
         document = VeraDocument.open(str(out))
         try:
@@ -157,7 +167,7 @@ def test_layout_description_skips_the_crop_call(tmp_path, monkeypatch):
             str(out),
             model="hashing",
             parser="plansheet",
-            pipeline_options={"cache": False},
+            pipeline_options=_PIPELINE,
         )
         document = VeraDocument.open(str(out))
         try:
@@ -253,9 +263,74 @@ def test_openrouter_request_tries_a_second_vision_model(monkeypatch):
     monkeypatch.setattr(httpx, "post", post)
     client = VlmClient(PlansheetOptions.from_mapping({}))
     assert client._openai_compatible([b"png"], "prompt") == "{}"
-    assert captured["model"] == "qwen/qwen3-vl-8b-instruct"
+    assert captured["model"] == "google/gemini-3-flash-preview"
     assert captured["models"] == ["qwen/qwen2.5-vl-72b-instruct"]
     assert client.served_models == {"qwen/qwen2.5-vl-72b-instruct"}
+
+
+def test_openrouter_backup_model_is_the_one_you_set(monkeypatch):
+    import httpx
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    request = httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
+    ok = httpx.Response(
+        200,
+        json={"model": "google/gemini-3.6-flash", "choices": [{"message": {"content": "{}"}}]},
+        request=request,
+    )
+    captured: dict = {}
+
+    def post(url, json, headers, timeout):
+        del url, headers, timeout
+        captured.update(json)
+        return ok
+
+    monkeypatch.setattr(httpx, "post", post)
+    client = VlmClient(
+        PlansheetOptions.from_mapping(
+            {
+                "vlm_model": "google/gemini-3-flash-preview",
+                "vlm_fallback_model": "google/gemini-3.6-flash",
+            }
+        )
+    )
+    assert client._openai_compatible([b"png"], "prompt") == "{}"
+    assert captured["model"] == "google/gemini-3-flash-preview"
+    assert captured["models"] == ["google/gemini-3.6-flash"]
+
+
+def test_openrouter_request_omits_a_backup_when_it_is_none(monkeypatch):
+    import httpx
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    request = httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
+    ok = httpx.Response(
+        200,
+        json={"choices": [{"message": {"content": "{}"}}]},
+        request=request,
+    )
+    captured: dict = {}
+
+    def post(url, json, headers, timeout):
+        del url, headers, timeout
+        captured.update(json)
+        return ok
+
+    monkeypatch.setattr(httpx, "post", post)
+    client = VlmClient(PlansheetOptions.from_mapping({"vlm_fallback_model": ""}))
+    assert client._openai_compatible([b"png"], "prompt") == "{}"
+    assert "models" not in captured
+    same = VlmClient(
+        PlansheetOptions.from_mapping(
+            {
+                "vlm_model": "google/gemini-3-flash-preview",
+                "vlm_fallback_model": "google/gemini-3-flash-preview",
+            }
+        )
+    )
+    captured.clear()
+    assert same._openai_compatible([b"png"], "prompt") == "{}"
+    assert "models" not in captured
 
 
 def test_crop_outside_the_page_is_skipped():
@@ -322,7 +397,7 @@ def test_scrambled_scan_keeps_the_printed_title_and_drops_the_stamp(tmp_path, mo
             str(out),
             model="hashing",
             parser="plansheet",
-            pipeline_options={"cache": False},
+            pipeline_options=_PIPELINE,
         )
         archive = VeraDocument.open(str(out))
         try:
@@ -463,7 +538,7 @@ def test_cover_index_sheet_number_and_title_outside_the_box(tmp_path, monkeypatc
             str(out),
             model="hashing",
             parser="plansheet",
-            pipeline_options={"cache": False},
+            pipeline_options=_PIPELINE,
         )
         archive = VeraDocument.open(str(out))
         try:
@@ -487,5 +562,101 @@ def test_cover_index_sheet_number_and_title_outside_the_box(tmp_path, monkeypatc
         warnings = read_ingest_warnings(out)
         assert any("INVENTED TITLE" in item for item in warnings)
         assert not any("PIPE BURIAL" in item for item in warnings)
+    finally:
+        reset_ingest_pipeline_registry()
+
+
+def test_document_conflict_is_resolved_and_logged_on_the_archive(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    state = {"layout": 0}
+
+    def fake(self, images, prompt, *, validate):
+        del self, images
+        if "cropped" in prompt:
+            return validate(
+                {
+                    "description": "Unused.",
+                    "detail_type": "other",
+                    "feature_type": "other",
+                    "purpose": "",
+                    "evidence_quote": "",
+                }
+            )
+        state["layout"] += 1
+        if state["layout"] == 1:
+            return {
+                "sheet_number": "C-000",
+                "sheet_title": "COVER",
+                "sheet_type": "cover",
+                "regions": [
+                    {
+                        "region_type": "title_block",
+                        "title": "COVER",
+                        "bbox": [40, 40, 960, 760],
+                    }
+                ],
+                "attributes": [
+                    {"name": "city", "value": "Peachtree City", "quote": "Peachtree City"}
+                ],
+            }
+        return {
+            "sheet_number": "C-100",
+            "sheet_title": "DETAILS",
+            "sheet_type": "details",
+            "regions": [
+                {
+                    "region_type": "title_block",
+                    "title": "DETAILS",
+                    "bbox": [40, 40, 960, 760],
+                }
+            ],
+            "attributes": [
+                {"name": "city", "value": "Atlanta", "quote": "Atlanta"},
+                {"name": "scale", "value": "1\"=20'", "quote": ""},
+            ],
+        }
+
+    monkeypatch.setattr(VlmClient, "complete_json", fake)
+    ensure_registered()
+    try:
+        document = fitz.open()
+        cover = document.new_page(width=1000, height=800)
+        cover.insert_text((80, 140), "COVER")
+        cover.insert_text((80, 180), "Peachtree City")
+        details = document.new_page(width=1000, height=800)
+        details.insert_text((80, 140), "DETAILS")
+        details.insert_text((80, 180), "Atlanta")
+        pdf = tmp_path / "set.pdf"
+        out = tmp_path / "set.vera"
+        document.save(pdf)
+        document.close()
+        convert(
+            str(pdf),
+            str(out),
+            model="hashing",
+            parser="plansheet",
+            pipeline_options=_PIPELINE,
+        )
+        archive = VeraDocument.open(str(out))
+        try:
+            cover_hit = archive.search("COVER", mode="keyword", top_k=3)
+            detail_hit = archive.search("DETAILS", mode="keyword", top_k=3)
+            assert cover_hit and detail_hit
+            assert cover_hit[0].record.metadata["document"]["city"] == "Peachtree City"
+            assert detail_hit[0].record.metadata["document"]["city"] == "Peachtree City"
+            assert "scale" not in cover_hit[0].record.metadata.get("sheet", {})
+            assert detail_hit[0].record.metadata["sheet"]["scale"] == "1\"=20'"
+            logged = archive.metadata["ocr"]["document_discrepancies"]
+            assert len(logged) == 1
+            assert logged[0]["field"] == "city"
+            assert logged[0]["chosen"] == "Peachtree City"
+            pages = {item["page_number"]: item["value"] for item in logged[0]["readings"]}
+            assert pages[1] == "Peachtree City"
+            assert pages[2] == "Atlanta"
+        finally:
+            archive.close()
+        warnings = read_ingest_warnings(out)
+        assert any("Document field city differs across pages" in item for item in warnings)
+        assert any("page 1" in item and "page 2" in item for item in warnings)
     finally:
         reset_ingest_pipeline_registry()

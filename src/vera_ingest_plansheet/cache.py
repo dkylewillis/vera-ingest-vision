@@ -37,10 +37,19 @@ class ResponseCache:
         prompt_version: str,
         model: str,
         image_bytes: bytes,
+        manifest_hash: str = "",
     ) -> str:
         image_hash = hashlib.sha256(image_bytes).hexdigest()
         raw = "|".join(
-            (source_hash, str(page_number), task, prompt_version, model, image_hash)
+            (
+                source_hash,
+                str(page_number),
+                task,
+                prompt_version,
+                model,
+                image_hash,
+                manifest_hash,
+            )
         )
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 

@@ -16,6 +16,9 @@ from vera_ingest.descriptors import PipelineDescriptor
 
 from .options import PROVIDER, PlansheetOptions, describe_pipeline
 from .pipeline import plansheet_pipeline
+from .preview import preview_page
+
+plansheet_pipeline.preview_extraction = preview_page  # type: ignore[attr-defined]
 
 __all__ = [
     "PROVIDER",

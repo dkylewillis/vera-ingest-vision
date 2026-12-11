@@ -14,9 +14,6 @@ from .schema import SchemaError
 Validator = Callable[[Any], dict[str, Any]]
 _RETRYABLE_STATUS = frozenset({429, 503})
 _MAX_POST_ATTEMPTS = 4
-# qwen3-vl-8b-instruct is served by a single provider. When that provider
-# rate-limits the shared pool, OpenRouter tries the next vision model.
-_FALLBACK_MODELS = ("qwen/qwen2.5-vl-72b-instruct",)
 
 
 class VlmError(RuntimeError):
@@ -72,10 +69,13 @@ def _response_detail(response: Any) -> str:
     return sentence.replace("\n", " ")[:500]
 
 
-def fallback_models(primary: str) -> list[str]:
-    """Vision models to try after ``primary`` when its provider returns an error."""
+def fallback_models(primary: str, fallback: str) -> list[str]:
+    """The backup model OpenRouter should try when ``primary`` is unavailable."""
     chosen = primary.strip()
-    return [model for model in _FALLBACK_MODELS if model != chosen]
+    backup = fallback.strip()
+    if not backup or backup == chosen:
+        return []
+    return [backup]
 
 
 def _parse_json(text: str) -> Any:
@@ -183,7 +183,7 @@ class VlmClient:
             "messages": [{"role": "user", "content": content}],
             "response_format": {"type": "json_object"},
         }
-        fallbacks = fallback_models(self.config.vlm_model)
+        fallbacks = fallback_models(self.config.vlm_model, self.config.vlm_fallback_model)
         if fallbacks:
             payload["models"] = fallbacks
         body = self._post(
