@@ -1,4 +1,4 @@
-"""Plansheet convert settings. The API key is never a pipeline option."""
+"""Vision convert settings. The API key is never a pipeline option."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from vera_ingest.pipeline_options import PipelineOptions
 
 from .manifest import CONSTRUCTION_ID, construction_manifest
 
-PROVIDER = "plansheet"
+PROVIDER = "vision"
 CREDENTIAL_ENV = "OPENROUTER_API_KEY"
 DEFAULT_VLM_MODEL = "google/gemini-3-flash-preview"
 DEFAULT_VLM_FALLBACK_MODEL = "qwen/qwen2.5-vl-72b-instruct"
@@ -30,10 +30,10 @@ _VISION_MODELS = (
 
 
 @dataclass(frozen=True)
-class PlansheetOptions(PipelineOptions):
-    """Vision-backed plan-sheet conversion. Secrets stay in the environment."""
+class VisionOptions(PipelineOptions):
+    """LLM layout and custom metadata. Secrets stay in the environment."""
 
-    options_label = "Plansheet"
+    options_label = "Vision"
 
     vlm_backend: str = field(
         default="openai_compatible",
@@ -139,18 +139,18 @@ def describe_pipeline(variant: str = "default") -> PipelineDescriptor:
         from vera_ingest.pipeline import UnknownIngestPipelineError
 
         raise UnknownIngestPipelineError(
-            f"Unknown plansheet pipeline variant {variant!r}; use 'plansheet'."
+            f"Unknown vision pipeline variant {variant!r}; use 'vision'."
         )
     return PipelineDescriptor(
         provider=PROVIDER,
         variant="",
         spec=PROVIDER,
-        label="plansheet — construction plan sheets",
+        label="vision — LLM layout and custom metadata",
         description=(
-            "Vision layout of each sheet, exact PDF text inside each region, "
-            "detail and view crops, descriptions, and callouts. "
+            "An LLM finds layout features on each page and fills the fields and "
+            "regions in the selected template. The PDF's own text fills each box. "
             f"Requires {CREDENTIAL_ENV} for the default OpenRouter backend. "
-            "Drawings are sent to that backend."
+            "Page images are sent to that backend."
         ),
         capabilities=PipelineCapabilities(
             chunk_unit="words",
@@ -165,7 +165,7 @@ def describe_pipeline(variant: str = "default") -> PipelineDescriptor:
             extraction_regions_supported=True,
             extraction_preview_supported=True,
         ),
-        fields=fields_from_dataclass(PlansheetOptions),
+        fields=fields_from_dataclass(VisionOptions),
         extraction_templates=(
             ExtractionTemplate(
                 id=CONSTRUCTION_ID,
@@ -180,6 +180,7 @@ def describe_pipeline(variant: str = "default") -> PipelineDescriptor:
         notes=(
             f"Set {CREDENTIAL_ENV} in the environment. The desktop app fills it from "
             "the personal OpenRouter key under Settings → AI providers.",
-            "Select this pipeline with --parser plansheet. It is never chosen from the file extension.",
+            "Select this pipeline with --parser vision. It is never chosen from the file extension. "
+            "--parser plansheet is the previous name.",
         ),
     )

@@ -7,14 +7,14 @@ import json
 import fitz
 import pytest
 
-from vera_ingest_plansheet import ensure_registered
-from vera_ingest_plansheet.describe_vlm import describe_prompt
-from vera_ingest_plansheet.manifest import construction_manifest
-from vera_ingest_plansheet.options import PlansheetOptions
-from vera_ingest_plansheet.pipeline import RegionRecord, _record_label, plansheet_pipeline
-from vera_ingest_plansheet.schema import validate_describe, validate_layout
-from vera_ingest_plansheet.vlm import VlmClient, VlmError, require_credential
-from vera_ingest_plansheet.vocab import detail_type_from_title
+from vera_ingest_vision import ensure_registered
+from vera_ingest_vision.describe_vlm import describe_prompt
+from vera_ingest_vision.manifest import construction_manifest
+from vera_ingest_vision.options import VisionOptions
+from vera_ingest_vision.pipeline import RegionRecord, _record_label, vision_pipeline
+from vera_ingest_vision.schema import validate_describe, validate_layout
+from vera_ingest_vision.vlm import VlmClient, VlmError, require_credential
+from vera_ingest_vision.vocab import detail_type_from_title
 
 from vera_doc import VeraDocument
 from vera_ingest import convert, reset_ingest_pipeline_registry
@@ -25,9 +25,9 @@ from vera_ingest.types import IngestRequest
 _PIPELINE = {"cache": False, "extraction_manifest": construction_manifest()}
 
 
-def test_plansheet_does_not_invent_a_field_list():
+def test_vision_does_not_invent_a_field_list():
     with pytest.raises(ExtractionManifestError, match="no built-in"):
-        plansheet_pipeline("missing.pdf", IngestRequest())
+        vision_pipeline("missing.pdf", IngestRequest())
 
 
 def _sheet(path) -> None:
@@ -80,7 +80,7 @@ def _fake_complete(self, images, prompt, *, validate):
 def test_missing_openrouter_key_fails(monkeypatch):
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     with pytest.raises(VlmError, match="OPENROUTER_API_KEY"):
-        require_credential(PlansheetOptions.from_mapping({}))
+        require_credential(VisionOptions.from_mapping({}))
 
 
 def test_convert_fills_pdf_text_and_stores_callouts(tmp_path, monkeypatch):
@@ -95,13 +95,13 @@ def test_convert_fills_pdf_text_and_stores_callouts(tmp_path, monkeypatch):
             str(pdf),
             str(out),
             model="hashing",
-            parser="plansheet",
+            parser="vision",
             pipeline_options=_PIPELINE,
         )
         document = VeraDocument.open(str(out))
         try:
             info = document.inspect()
-            assert info["parser_name"] == "plansheet"
+            assert info["parser_name"] == "vision"
             assert info["cd_callouts_attachment_id"] == "cd_callouts"
             callouts = json.loads(document.get_attachment("cd_callouts").data)
             assert callouts[0]["detail_number"] == "4"
@@ -166,7 +166,7 @@ def test_layout_description_skips_the_crop_call(tmp_path, monkeypatch):
             str(pdf),
             str(out),
             model="hashing",
-            parser="plansheet",
+            parser="vision",
             pipeline_options=_PIPELINE,
         )
         document = VeraDocument.open(str(out))
@@ -190,7 +190,7 @@ def test_rate_limit_is_retried_then_accepted(monkeypatch):
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     sleeps: list[float] = []
-    monkeypatch.setattr("vera_ingest_plansheet.vlm.time.sleep", sleeps.append)
+    monkeypatch.setattr("vera_ingest_vision.vlm.time.sleep", sleeps.append)
     request = httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
     limited = httpx.Response(429, headers={"retry-after": "2"}, text="slow down", request=request)
     ok = httpx.Response(
@@ -206,7 +206,7 @@ def test_rate_limit_is_retried_then_accepted(monkeypatch):
         return limited if calls["n"] == 1 else ok
 
     monkeypatch.setattr(httpx, "post", post)
-    client = VlmClient(PlansheetOptions.from_mapping({}))
+    client = VlmClient(VisionOptions.from_mapping({}))
     assert client._openai_compatible([b"png"], "prompt") == '{"ok": true}'
     assert calls["n"] == 2
     assert sleeps == [2.0]
@@ -216,7 +216,7 @@ def test_rate_limit_failure_names_the_limit(monkeypatch):
     import httpx
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    monkeypatch.setattr("vera_ingest_plansheet.vlm.time.sleep", lambda _seconds: None)
+    monkeypatch.setattr("vera_ingest_vision.vlm.time.sleep", lambda _seconds: None)
     request = httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
     limited = httpx.Response(
         429,
@@ -234,7 +234,7 @@ def test_rate_limit_failure_names_the_limit(monkeypatch):
         request=request,
     )
     monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: limited)
-    client = VlmClient(PlansheetOptions.from_mapping({}))
+    client = VlmClient(VisionOptions.from_mapping({}))
     with pytest.raises(VlmError, match="rate-limited \\(429\\)") as exc_info:
         client._openai_compatible([b"png"], "prompt")
     message = str(exc_info.value)
@@ -261,7 +261,7 @@ def test_openrouter_request_tries_a_second_vision_model(monkeypatch):
         return ok
 
     monkeypatch.setattr(httpx, "post", post)
-    client = VlmClient(PlansheetOptions.from_mapping({}))
+    client = VlmClient(VisionOptions.from_mapping({}))
     assert client._openai_compatible([b"png"], "prompt") == "{}"
     assert captured["model"] == "google/gemini-3-flash-preview"
     assert captured["models"] == ["qwen/qwen2.5-vl-72b-instruct"]
@@ -287,7 +287,7 @@ def test_openrouter_backup_model_is_the_one_you_set(monkeypatch):
 
     monkeypatch.setattr(httpx, "post", post)
     client = VlmClient(
-        PlansheetOptions.from_mapping(
+        VisionOptions.from_mapping(
             {
                 "vlm_model": "google/gemini-3-flash-preview",
                 "vlm_fallback_model": "google/gemini-3.6-flash",
@@ -317,11 +317,11 @@ def test_openrouter_request_omits_a_backup_when_it_is_none(monkeypatch):
         return ok
 
     monkeypatch.setattr(httpx, "post", post)
-    client = VlmClient(PlansheetOptions.from_mapping({"vlm_fallback_model": ""}))
+    client = VlmClient(VisionOptions.from_mapping({"vlm_fallback_model": ""}))
     assert client._openai_compatible([b"png"], "prompt") == "{}"
     assert "models" not in captured
     same = VlmClient(
-        PlansheetOptions.from_mapping(
+        VisionOptions.from_mapping(
             {
                 "vlm_model": "google/gemini-3-flash-preview",
                 "vlm_fallback_model": "google/gemini-3-flash-preview",
@@ -334,7 +334,7 @@ def test_openrouter_request_omits_a_backup_when_it_is_none(monkeypatch):
 
 
 def test_crop_outside_the_page_is_skipped():
-    from vera_ingest_plansheet.extract import render_crop
+    from vera_ingest_vision.extract import render_crop
 
     document = fitz.open()
     page = document.new_page(width=500, height=400)
@@ -396,7 +396,7 @@ def test_scrambled_scan_keeps_the_printed_title_and_drops_the_stamp(tmp_path, mo
             str(pdf),
             str(out),
             model="hashing",
-            parser="plansheet",
+            parser="vision",
             pipeline_options=_PIPELINE,
         )
         archive = VeraDocument.open(str(out))
@@ -537,7 +537,7 @@ def test_cover_index_sheet_number_and_title_outside_the_box(tmp_path, monkeypatc
             str(pdf),
             str(out),
             model="hashing",
-            parser="plansheet",
+            parser="vision",
             pipeline_options=_PIPELINE,
         )
         archive = VeraDocument.open(str(out))
@@ -634,7 +634,7 @@ def test_document_conflict_is_resolved_and_logged_on_the_archive(tmp_path, monke
             str(pdf),
             str(out),
             model="hashing",
-            parser="plansheet",
+            parser="vision",
             pipeline_options=_PIPELINE,
         )
         archive = VeraDocument.open(str(out))

@@ -1,7 +1,7 @@
 """Sheet ids from a cover list and the bottom-right corner."""
 
-from vera_ingest_plansheet.extract import TextSpan
-from vera_ingest_plansheet.sheets import cover_index, sheet_number_for_page
+from vera_ingest_vision.extract import TextSpan
+from vera_ingest_vision.sheets import cover_index, sheet_number_for_page
 
 
 def _span(text: str, x: float, y: float) -> TextSpan:

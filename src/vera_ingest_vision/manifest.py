@@ -1,4 +1,4 @@
-"""Plansheet inputs, as one JSON Schema document.
+"""Vision inputs, as one JSON Schema document.
 
 Plugin inputs are declared with JSON Schema, under the name ``inputs``.
 That document covers reader settings (model, backend, URL, image size, DPI)
@@ -20,7 +20,7 @@ from vera_ingest.extraction import validate_extraction_manifest
 from .vocab import DETAIL_TYPES, DRAWING_REGION_TYPES, FEATURE_TYPES, REGION_TYPES, SHEET_TYPES
 
 SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema"
-INPUTS_SCHEMA_ID = "vera://plansheet/inputs/construction"
+INPUTS_SCHEMA_ID = "vera://vision/inputs/construction"
 
 _REGION_HINTS = {
     "title_block": "Title block with the sheet id and title.",
@@ -355,7 +355,7 @@ def construction_manifest() -> dict[str, Any]:
     return {
         "$schema": SCHEMA_DIALECT,
         "$id": INPUTS_SCHEMA_ID,
-        "title": "Plansheet inputs",
+        "title": "Vision inputs",
         "description": (
             "Settings choose how the reader runs. Extract nests set-wide fields "
             "under Document and each sheet's fields and regions under that document."
@@ -488,7 +488,7 @@ def runtime_manifest(schema: dict[str, Any] | None = None) -> dict[str, Any]:
     document = construction_manifest() if schema is None else schema
     lists = _extract_lists(document)
     if lists is None:
-        raise ValueError("plansheet inputs need a JSON Schema or a settings and extract form")
+        raise ValueError("vision inputs need a JSON Schema or a settings and extract form")
     fields, region_cards = lists
     attributes = []
     for field in fields:

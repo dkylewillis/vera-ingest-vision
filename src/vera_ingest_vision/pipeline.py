@@ -1,4 +1,4 @@
-"""Convert a construction plan PDF into region chunks, crops, and callouts."""
+"""Convert a PDF into region chunks, crops, and custom metadata."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from .manifest import (
     metadata_map_document,
     runtime_manifest,
 )
-from .options import PlansheetOptions
+from .options import VisionOptions
 from .schema import validate_describe, validate_layout
 from .sheets import cover_index, sheet_number_for_page
 from .text_fill import join_spans, snap_bbox, spans_in_bbox, text_is_scrambled, title_in_text
@@ -137,10 +137,13 @@ def _open_pdf(path: str) -> Any:
     return fitz.open(path)
 
 
-def _cache(config: PlansheetOptions) -> ResponseCache | None:
+def _cache(config: VisionOptions) -> ResponseCache | None:
     if not config.cache:
         return None
-    path = Path.home() / ".cache" / "vera" / "plansheet.sqlite"
+    root = Path.home() / ".cache" / "vera"
+    current = root / "vision.sqlite"
+    previous = root / "plansheet.sqlite"
+    path = previous if not current.exists() and previous.exists() else current
     return ResponseCache(path)
 
 
@@ -155,7 +158,7 @@ def _recall(cache: ResponseCache | None, key: str) -> dict[str, Any] | None:
     return cache.get(key)
 
 
-def plansheet_pipeline(source_path: str, options: IngestRequest) -> IngestResult:
+def vision_pipeline(source_path: str, options: IngestRequest) -> IngestResult:
     """Layout each sheet with a VLM, fill boxes from PDF text, and describe crops."""
     request = ensure_ingest_request(options)
     raw_options = dict(request.pipeline_options)
@@ -167,12 +170,12 @@ def plansheet_pipeline(source_path: str, options: IngestRequest) -> IngestResult
     supplied = pop_extraction_manifest(raw_options, require_regions=True)
     if supplied is None:
         raise ExtractionManifestError(
-            "plansheet has no built-in fields. Pass extraction_manifest from a saved config."
+            "vision has no built-in fields. Pass extraction_manifest from a saved config."
         )
     parsed_manifest = supplied
     manifest = parsed_manifest.as_dict()
     manifest_hash = parsed_manifest.content_hash()
-    config = PlansheetOptions.from_mapping(raw_options)
+    config = VisionOptions.from_mapping(raw_options)
     require_credential(config)
     source = Path(source_path)
     source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
@@ -250,7 +253,7 @@ def plansheet_pipeline(source_path: str, options: IngestRequest) -> IngestResult
         document.close()
 
     if not regions:
-        raise VlmError(f"plansheet found no regions in {source.name}")
+        raise VlmError(f"vision found no regions in {source.name}")
 
     resolved = resolve_document_attributes(manifest, attribute_pages)
     set_facets = {**resolved["values"], **path_facets}
@@ -274,7 +277,7 @@ def plansheet_pipeline(source_path: str, options: IngestRequest) -> IngestResult
 def _layout_page(
     client: VlmClient,
     cache: ResponseCache | None,
-    config: PlansheetOptions,
+    config: VisionOptions,
     source_hash: str,
     page_number: int,
     page: Any,
@@ -284,7 +287,7 @@ def _layout_page(
     prompt = layout_prompt(manifest)
     sheet = render_sheet(page, config)
     if sheet is None:
-        raise VlmError(f"plansheet: page {page_number} produced no sheet image")
+        raise VlmError(f"vision: page {page_number} produced no sheet image")
     key = ""
     if cache is not None:
         key = cache.make_key(
@@ -304,7 +307,7 @@ def _layout_page(
     mapped = regions_from_sheet(payload, sheet.clip, manifest)
     regions = _dedupe(mapped["regions"])
     if not regions:
-        raise VlmError(f"plansheet: page {page_number} produced no layout regions")
+        raise VlmError(f"vision: page {page_number} produced no layout regions")
     hint = {"sheet_number": "", "sheet_title": "", "sheet_type": "other"}
     for field_name in ("sheet_number", "sheet_title", "sheet_type"):
         value = str(mapped.get(field_name) or "")
@@ -321,7 +324,7 @@ def _fill_page(
     sheet_hint: dict[str, str],
     page_rect: tuple[float, float, float, float],
     notes: list[str],
-    config: PlansheetOptions,
+    config: VisionOptions,
     client: VlmClient,
     cache: ResponseCache | None,
     source_hash: str,
@@ -379,7 +382,7 @@ def _describe(
     record: RegionRecord,
     client: VlmClient,
     cache: ResponseCache | None,
-    config: PlansheetOptions,
+    config: VisionOptions,
     source_hash: str,
     sheet_hint: dict[str, str],
     notes: list[str],
@@ -633,7 +636,7 @@ def _package(
     mismatches: list[dict[str, Any]],
     notes: list[str],
     document_discrepancies: list[dict[str, Any]],
-    config: PlansheetOptions,
+    config: VisionOptions,
     source_hash: str,
     served_models: set[str],
     geometries: list[_PageGeometry],
@@ -770,9 +773,9 @@ def _package(
         pages=pages,
         blocks=blocks,
         chunks=chunks,
-        parser_name="plansheet",
+        parser_name="vision",
         parser_version=PARSER_VERSION,
-        chunking_strategy="plansheet_regions",
+        chunking_strategy="vision_regions",
         diagnostics={
             "vlm_backend": config.vlm_backend,
             "vlm_model": config.vlm_model,

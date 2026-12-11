@@ -46,7 +46,7 @@ def _attribute_line(item: dict) -> str:
 
 def layout_prompt(manifest: dict | None = None) -> str:
     if not manifest:
-        raise ValueError("plansheet needs an extraction manifest")
+        raise ValueError("vision needs an extraction manifest")
     data = manifest
     kinds = ", ".join(str(item.get("name")) for item in data.get("regions") or [])
     attributes = "\n".join(_attribute_line(item) for item in _prompt_attributes(data)) or "(none)"

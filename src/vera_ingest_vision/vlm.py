@@ -8,7 +8,7 @@ import os
 import time
 from typing import Any, Callable
 
-from .options import CREDENTIAL_ENV, PlansheetOptions
+from .options import CREDENTIAL_ENV, VisionOptions
 from .schema import SchemaError
 
 Validator = Callable[[Any], dict[str, Any]]
@@ -20,14 +20,14 @@ class VlmError(RuntimeError):
     """The vision backend is missing, unreachable, or returned unusable JSON."""
 
 
-def require_credential(config: PlansheetOptions) -> None:
+def require_credential(config: VisionOptions) -> None:
     """Fail before any page is rendered when a hosted backend has no key."""
     if config.vlm_backend != "openai_compatible":
         return
     if not os.environ.get(CREDENTIAL_ENV, "").strip():
         raise VlmError(
             f"Set the {CREDENTIAL_ENV} environment variable before converting with "
-            "plansheet. In the desktop app, save OpenRouter under Settings → AI providers."
+            "vision. In the desktop app, save OpenRouter under Settings → AI providers."
         )
 
 
@@ -97,7 +97,7 @@ def _parse_json(text: str) -> Any:
 class VlmClient:
     """One configured backend. Tests can replace :meth:`complete_json`."""
 
-    def __init__(self, config: PlansheetOptions) -> None:
+    def __init__(self, config: VisionOptions) -> None:
         self.config = config
         self.served_models: set[str] = set()
 
@@ -133,7 +133,7 @@ class VlmClient:
             import httpx
         except ImportError as exc:
             raise VlmError(
-                'plansheet needs httpx. Install the vlm extra: pip install "vera-ingest-plansheet[vlm]"'
+                'vision needs httpx. Install the vlm extra: pip install "vera-ingest-vision[vlm]"'
             ) from exc
         response = None
         try:
@@ -193,7 +193,7 @@ class VlmClient:
                 "Authorization": f"Bearer {key}",
                 "Content-Type": "application/json",
                 "HTTP-Referer": "https://github.com/dkylewillis/vera",
-                "X-Title": "VERA plansheet",
+                "X-Title": "VERA vision",
             },
         )
         served = body.get("model")

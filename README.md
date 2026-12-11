@@ -1,12 +1,13 @@
-"""Install, credentials, and what `plansheet` writes into a `.vera` archive."""
+"""Install, credentials, and what `vision` writes into a `.vera` archive."""
 
-# vera-ingest-plansheet
+# vera-ingest-vision
 
-Ingest pipeline for construction drawing sets. It is a separate package from
-VERA. Convert sends each sheet to a vision model, then fills every region with
-the PDF's own text.
+Ingest pipeline that uses an LLM to detect layout features and fill custom metadata.
+It is a separate package from VERA. Convert sends each page to a vision model, then
+fills every region with the PDF's own text. The construction plan set is the template
+that ships today.
 
-`--parser plansheet` is never chosen from the file extension.
+`--parser vision` is never chosen from the file extension. `--parser plansheet` is the previous name.
 
 ## What convert does
 
@@ -36,12 +37,12 @@ The document has two parts:
 `embed` is false on the construction fields, so those values stay filter metadata. The converter projects the schema's default extract list into archive metadata. Pass the schema as `extraction_manifest`:
 
 ```bash
-vera convert plans.pdf plans.vera --parser plansheet --pipeline-option extraction_manifest=construction.json
+vera convert plans.pdf plans.vera --parser vision --pipeline-option extraction_manifest=construction.json
 ```
 
 A managed library stores a saved extract list under `extraction.configs`. Desktop Convert previews one page through `preview_ingest_extraction` and shows which fields stay metadata-only.
 
-Desktop: **Convert → Advanced** has **Default vision model** and **Backup vision model**. A library sync writes those settings onto the library's plansheet rule. Archives already converted stay as they are until that file is converted again.
+Desktop: **Convert → Advanced** has **Default vision model** and **Backup vision model**. A library sync writes those settings onto the library's vision rule. Archives already converted stay as they are until that file is converted again.
 
 ## Credentials
 
@@ -49,7 +50,7 @@ The plugin reads `OPENROUTER_API_KEY` from the environment. It does not accept t
 
 ```bash
 set OPENROUTER_API_KEY=...
-vera convert plans.pdf plans.vera --parser plansheet
+vera convert plans.pdf plans.vera --parser vision
 ```
 
 Desktop: save a personal OpenRouter key under **Settings → AI providers**. The app copies it into the sidecar environment as `OPENROUTER_API_KEY` (not the VERA Pro subscription key). Point **Settings → Plugins → Separate Python environment** at a venv that has this package installed. Do not use **Install from file**; that path cannot bring in the HTTP client.
@@ -59,7 +60,7 @@ Ollama is optional: `--pipeline-option vlm_backend=ollama --pipeline-option vlm_
 ## Install
 
 ```bash
-pip install "vera-ingest-plansheet[vlm]"
+pip install "vera-ingest-vision[vlm]"
 ```
 
 From a checkout, install the folder in the same environment as `vera`, or set `VERA_PIPELINE_PYTHON` to an environment that has both.
@@ -67,5 +68,5 @@ From a checkout, install the folder in the same environment as `vera`, or set `V
 Library folder rule:
 
 ```bash
-vera library pipeline ./library --folder "Projects/*/Plans" --parser plansheet
+vera library pipeline ./library --folder "Projects/*/Plans" --parser vision
 ```

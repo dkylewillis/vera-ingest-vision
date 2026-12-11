@@ -3,21 +3,21 @@
 from jsonschema import Draft202012Validator
 
 from vera_ingest import get_ingest_pipeline
-from vera_ingest_plansheet import describe_pipeline, ensure_registered
-from vera_ingest_plansheet.attributes import (
+from vera_ingest_vision import describe_pipeline, ensure_registered
+from vera_ingest_vision.attributes import (
     merge_set_attributes,
     resolve_document_attributes,
     sheet_values_by_page,
     stamp_levels,
 )
-from vera_ingest_plansheet.layout_vlm import layout_prompt
-from vera_ingest_plansheet.manifest import (
+from vera_ingest_vision.layout_vlm import layout_prompt
+from vera_ingest_vision.manifest import (
     SCHEMA_DIALECT,
     construction_manifest,
     metadata_map_document,
     runtime_manifest,
 )
-from vera_ingest_plansheet.options import PlansheetOptions
+from vera_ingest_vision.options import VisionOptions
 
 
 def _defaults(schema: dict) -> dict:
@@ -36,7 +36,7 @@ def test_construction_inputs_are_json_schema():
     schema = construction_manifest()
     Draft202012Validator.check_schema(schema)
     assert schema["$schema"] == SCHEMA_DIALECT
-    assert schema["title"] == "Plansheet inputs"
+    assert schema["title"] == "Vision inputs"
     Draft202012Validator(schema).validate(_defaults(schema))
 
     settings = schema["$defs"]["settings"]["properties"]
@@ -61,7 +61,7 @@ def test_construction_inputs_are_json_schema():
 
 def test_settings_defaults_match_the_reader():
     schema = construction_manifest()
-    options = PlansheetOptions.from_mapping({})
+    options = VisionOptions.from_mapping({})
     settings = schema["$defs"]["settings"]["properties"]
     assert settings["vlm_backend"]["default"] == options.vlm_backend
     assert settings["vlm_model"]["default"] == options.vlm_model
@@ -80,7 +80,7 @@ def test_descriptor_advertises_the_inputs_schema():
     assert descriptor.extraction_templates[0].id == "construction"
     assert descriptor.extraction_templates[0].manifest == construction_manifest()
     ensure_registered()
-    pipeline = get_ingest_pipeline("plansheet")
+    pipeline = get_ingest_pipeline("vision")
     assert callable(getattr(pipeline, "preview_extraction", None))
 
 

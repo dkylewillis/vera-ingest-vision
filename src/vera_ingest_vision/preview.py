@@ -7,7 +7,7 @@ from typing import Any
 from vera_ingest.extraction import embedding_preview, validate_extraction_manifest
 
 from .manifest import is_inputs_instance, is_inputs_schema, load_inputs, runtime_manifest
-from .options import PlansheetOptions
+from .options import VisionOptions
 from .pipeline import _cache, _layout_page, _open_pdf
 from .vlm import VlmClient, require_credential
 
@@ -22,10 +22,10 @@ def preview_page(
     """Return boxes, attribute values, and the embedding text for one page."""
     options = dict(pipeline_options or {})
     options.pop("extraction_manifest", None)
-    config = PlansheetOptions.from_mapping(options)
+    config = VisionOptions.from_mapping(options)
     require_credential(config)
     if manifest is None:
-        raise ValueError("plansheet needs an extraction manifest")
+        raise ValueError("vision needs an extraction manifest")
     manifest = load_inputs(manifest)
     if is_inputs_schema(manifest) or is_inputs_instance(manifest):
         manifest = runtime_manifest(manifest)

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from .options import PlansheetOptions
+from .options import VisionOptions
 
 
 @dataclass(frozen=True)
@@ -81,7 +81,7 @@ def _merge_ocr(native: list[TextSpan], ocr: list[TextSpan]) -> list[TextSpan]:
     return merged
 
 
-def extract_spans(page: Any, config: PlansheetOptions) -> list[TextSpan]:
+def extract_spans(page: Any, config: VisionOptions) -> list[TextSpan]:
     """Vector words, plus Tesseract spans when the sheet has almost no text."""
     spans = _spans_from_words(page.get_text("words") or [])
     alnum = sum(sum(character.isalnum() for character in span.text) for span in spans)
@@ -106,7 +106,7 @@ def extract_spans(page: Any, config: PlansheetOptions) -> list[TextSpan]:
     return _merge_ocr(spans, _spans_from_ocr_dict(layout))
 
 
-def render_sheet(page: Any, config: PlansheetOptions) -> SheetTile | None:
+def render_sheet(page: Any, config: VisionOptions) -> SheetTile | None:
     """Render the whole sheet once. Scale down when the long side exceeds ``tile_px``."""
     zoom = config.layout_dpi / 72.0
     full = page.rect
